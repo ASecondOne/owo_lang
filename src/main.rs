@@ -11,19 +11,26 @@ use parser::Parser;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind, set_hook, take_hook};
 
 fn main() {
     if let Some(script) = env::args().nth(1) {
-        // explicit script path: run it, stripping header if present
-        let raw = fs::read_to_string(&script)
-            .unwrap_or_else(|_| panic!("failed to read script: {}", script));
+        let raw = match fs::read_to_string(&script) {
+            Ok(s) => s,
+            Err(_) => {
+                eprintln!("Failed to read script: {}", script);
+                return;
+            }
+        };
         let source = strip_header(&raw);
-        let mut lexer = Lexer::new(&source);
-        let tokens = lexer.tokenize();
-        let mut parser = Parser::new(tokens);
-        let program = parser.parse();
+        let program = match compile_program(&source, &script) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("Parse error: {}", err);
+                return;
+            }
+        };
         let mut registry = HashMap::new();
-        // allow register blocks in single script
         for reg in &program.register_decls {
             let funcs: Vec<_> = program
                 .functions
@@ -35,7 +42,6 @@ fn main() {
         }
         run_program(program, registry);
     } else {
-        // auto-run all .owo files in owo/ that opt-in with SOURCE.SCRIPT.EXECUTION("YES")[N]
         let folder = "owo";
         let mut run_programs: Vec<(i32, ast::Program)> = Vec::new();
         let mut registry: HashMap<String, Vec<ast::FunctionDecl>> = HashMap::new();
@@ -47,10 +53,14 @@ fn main() {
                 }
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if let Some((run, order, body)) = parse_header(&raw) {
-                        let mut lexer = Lexer::new(&body);
-                        let tokens = lexer.tokenize();
-                        let mut parser = Parser::new(tokens);
-                        let program = parser.parse();
+                        let label = path.to_string_lossy().into_owned();
+                        let program = match compile_program(&body, &label) {
+                            Ok(p) => p,
+                            Err(err) => {
+                                eprintln!("Parse error: {}", err);
+                                return;
+                            }
+                        };
                         if run {
                             run_programs.push((order, program));
                         } else {
@@ -74,9 +84,32 @@ fn main() {
         }
         run_programs.sort_by_key(|(ord, _)| *ord);
         let merged_program = merge_programs(run_programs.into_iter().map(|(_, p)| p).collect());
-        // println!("registry keys: {:?}", registry.keys().collect::<Vec<_>>());
         run_program(merged_program, registry);
     }
+}
+
+fn compile_program(source: &str, label: &str) -> Result<ast::Program, String> {
+    let old_hook = take_hook();
+    set_hook(Box::new(|_| {}));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut lexer = Lexer::new(source);
+        let tokens = lexer.tokenize();
+        let mut parser = Parser::new(tokens);
+        parser.parse()
+    }));
+    set_hook(old_hook);
+
+    result.map_err(|panic_payload| format!("{}: {}", label, panic_message(panic_payload)))
+}
+
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        return (*msg).to_string();
+    }
+    if let Some(msg) = payload.downcast_ref::<String>() {
+        return msg.clone();
+    }
+    "unknown parser/lexer failure".to_string()
 }
 
 fn parse_header(raw: &str) -> Option<(bool, i32, String)> {

@@ -32,6 +32,10 @@ impl Lexer {
                     self.advance();
                 }
 
+                '\r' => {
+                    self.advance();
+                }
+
                 '\n' => {
                     self.advance();
                     tokens.push(Token::NewLine);
@@ -59,10 +63,33 @@ impl Lexer {
                             break;
                         }
                     }
-                    tokens.push(Token::Number(num.parse().unwrap()));
+
+                    let mut is_float = false;
+                    if self.peek() == Some('.') {
+                        if let Some(next) = self.chars.get(self.pos + 1) {
+                            if next.is_ascii_digit() {
+                                is_float = true;
+                                num.push('.');
+                                self.advance();
+                                while let Some(ch) = self.peek() {
+                                    if ch.is_ascii_digit() {
+                                        num.push(ch);
+                                        self.advance();
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if is_float {
+                        tokens.push(Token::FloatLiteral(num.parse().unwrap()));
+                    } else {
+                        tokens.push(Token::Number(num.parse().unwrap()));
+                    }
                 }
 
-                // comparison operators
                 '>' => {
                     self.advance();
                     if self.peek() == Some('=') {
@@ -103,7 +130,6 @@ impl Lexer {
                     }
                 }
 
-                // grouping
                 '(' => {
                     self.advance();
                     tokens.push(Token::LeftParen);
@@ -129,7 +155,7 @@ impl Lexer {
                     self.advance();
                     tokens.push(Token::RightBracket);
                 }
-                // braces
+
                 '{' => {
                     self.advance();
                     tokens.push(Token::LeftBrace);
@@ -139,7 +165,6 @@ impl Lexer {
                     tokens.push(Token::RightBrace);
                 }
 
-                // math
                 '+' => {
                     self.advance();
                     tokens.push(Token::Plus);
@@ -167,7 +192,6 @@ impl Lexer {
                     tokens.push(Token::Assign);
                 }
 
-                // identifiers / keywords
                 _ => {
                     let mut ident = String::new();
                     let remaining: String = self.chars.iter().skip(self.pos).collect();
@@ -183,7 +207,7 @@ impl Lexer {
                         }
                     } else {
                         while let Some(ch) = self.peek() {
-                            if ch.is_alphanumeric() || ch == '_' {
+                            if ch.is_alphanumeric() || ch == '_' || ch == '?' {
                                 ident.push(ch);
                                 self.advance();
                             } else {
@@ -193,9 +217,11 @@ impl Lexer {
                     }
 
                     if ident.is_empty() {
-                        // avoid infinite loop on unknown single char
-                        self.advance();
-                        continue;
+                        let bad = self.peek().unwrap_or('\0');
+                        panic!(
+                            "Unexpected character `{}` at byte-like position {}",
+                            bad, self.pos
+                        );
                     }
 
                     match ident.as_str() {
@@ -245,7 +271,6 @@ impl Lexer {
                         "BOOL" => tokens.push(Token::TypeBool),
                         "NULL" => tokens.push(Token::TypeNull),
 
-                        // NEW:
                         "fuckAround" => tokens.push(Token::KeywordFuckAround),
                         "findOut" => tokens.push(Token::KeywordFindOut),
 

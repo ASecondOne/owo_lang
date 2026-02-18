@@ -1,15 +1,13 @@
 #[derive(Debug, Clone)]
 pub enum Token {
-    // basic
     Eof,
     NewLine,
 
-    // literals & identifiers
     Number(i64),
+    FloatLiteral(f64),
     StringLiteral(String),
     Identifier(String),
 
-    // punctuation
     LeftBrace,
     RightBrace,
     LeftParen,
@@ -19,7 +17,6 @@ pub enum Token {
     LeftBracket,
     RightBracket,
 
-    // operators
     Plus,
     Minus,
     Star,
@@ -30,55 +27,53 @@ pub enum Token {
     LessEqual,
     EqualEqual,
     NotEqual,
-    Assign, // your '$' mapped here
-    Arrow,  // '->'
+    Assign,
+    Arrow,
 
-    // keywords
-    KeywordFortnight,     // fortnight
-    KeywordPub,           // pub
-    KeywordNotPub,        // notPub
-    KeywordLet,           // let
-    KeywordDay,           // day
-    KeywordMidday,        // midday
-    KeywordNight,         // night
-    KeywordMidnight,      // midnight
-    KeywordMaster,        // MASTER
-    KeywordReturn,        // return
-    KeywordCall,          // call
-    KeywordSwollow,       // swollow
-    KeywordMergeConflict, // mergeConflict
-    KeywordMerge,         // merge
-    KeywordForgor,        // forgor (for-loop)
-    KeywordAss,           // ASS
-    KeywordArarary,       // ARARARY
-    KeywordBubble,        // BUBBLE
-    KeywordLonely,        // lonely
-    KeywordGimmeThat,     // GimmeThat
-    KeywordStruct,        // struct
-    KeywordLoop,          // loop
-    KeywordDaLoop,        // daloop
-    KeywordForEvery,      // ForEvery
-    KeywordIn,            // IN
-    KeywordIf,            // IfThis
-    KeywordThen,          // ThenThat
-    KeywordNevermind,     // nevermind
-    KeywordPrint,         // print
-    KeywordSimelar,       // Simelar (switch)
-    KeywordLascht,        // lascht (default)
-    KeywordIAmOut,        // iAmOut (break)
-    KeywordNahNextOne,    // NahNextOne (continue)
+    KeywordFortnight,
+    KeywordPub,
+    KeywordNotPub,
+    KeywordLet,
+    KeywordDay,
+    KeywordMidday,
+    KeywordNight,
+    KeywordMidnight,
+    KeywordMaster,
+    KeywordReturn,
+    KeywordCall,
+    KeywordSwollow,
+    KeywordMergeConflict,
+    KeywordMerge,
+    KeywordForgor,
+    KeywordAss,
+    KeywordArarary,
+    KeywordBubble,
+    KeywordLonely,
+    KeywordGimmeThat,
+    KeywordStruct,
+    KeywordLoop,
+    KeywordDaLoop,
+    KeywordForEvery,
+    KeywordIn,
+    KeywordIf,
+    KeywordThen,
+    KeywordNevermind,
+    KeywordPrint,
+    KeywordSimelar,
+    KeywordLascht,
+    KeywordIAmOut,
+    KeywordNahNextOne,
 
-    VarDef,     // varav
-    TypeInt,    // NUMNUM
-    TypeString, // LOTSOFCHARS
-    TypeFloat,  // FLOWTING
-    TypeByte,   // SMOL
-    TypeBool,   // BOOL
-    TypeNull,   // NULL
+    VarDef,
+    TypeInt,
+    TypeString,
+    TypeFloat,
+    TypeByte,
+    TypeBool,
+    TypeNull,
 
-    BoolLiteral(bool), // true / false
+    BoolLiteral(bool),
 
-    // NEW:
-    KeywordFuckAround, // fuckAround
-    KeywordFindOut,    // findOut
+    KeywordFuckAround,
+    KeywordFindOut,
 }

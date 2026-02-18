@@ -1,0 +1,16 @@
+SOURCE.SCRIPT.EXECUTION("NO")[44]
+
+fortnight NULL pub let day MASTER main {
+    varav BUBBLE tasks $ ASS[BUBBLE]
+    tasks.push("learn", "build", "ship")
+
+    soutn("task count")
+    soutn(tasks.count())
+
+    soutn("first")
+    soutn(tasks.GatherStuff(0))
+
+    soutn("replace second")
+    soutn(tasks.pull(1, "test"))
+    soutn(tasks.GatherStuff(1))
+}

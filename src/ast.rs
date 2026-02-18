@@ -1,6 +1,7 @@
 #[derive(Debug, Clone)]
 pub enum Expr {
     Number(i64),
+    FloatLiteral(f64),
     StringLiteral(String),
     BoolLiteral(bool),
     Identifier(String),
@@ -34,7 +35,6 @@ pub enum Expr {
         op: String,
         right: Box<Expr>,
     },
-    /// `<expr>.swollow(<fallback>)` — if expr errors, use fallback
     Swallow {
         expr: Box<Expr>,
         fallback: Box<Expr>,
@@ -43,21 +43,19 @@ pub enum Expr {
 
 #[derive(Debug, Clone)]
 pub struct CatchClause {
-    /// None  => plain `findOut { ... }`
-    /// Some  => `findOut IfThis <expr> ThenThat { ... }`
     pub condition: Option<Expr>,
     pub body: Vec<Statement>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VarType {
-    Int,            // NUMNUM
-    String,         // LOTSOFCHARS
-    Float,          // FLOWTING
-    Byte,           // SMOL
-    Bool,           // BOOL
-    Null,           // NULL
-    Custom(String), // struct names
+    Int,
+    String,
+    Float,
+    Byte,
+    Bool,
+    Null,
+    Custom(String),
     Bubble,
 }
 
@@ -123,16 +121,13 @@ pub enum Statement {
         else_branch: Option<Box<Statement>>,
     },
 
-    /// Used for `nevermind { ... }` in your if syntax
     Else(Vec<Statement>),
 
-    /// `loop <expr> daloop { ... }`
     While {
         condition: Expr,
         body: Vec<Statement>,
     },
 
-    /// `ForEvery varav TYPE name IN <expr> daloop { ... }`
     ForEach {
         name: String,
         var_type: VarType,
@@ -140,7 +135,6 @@ pub enum Statement {
         body: Vec<Statement>,
     },
 
-    /// `Simelar <expr> { value -> { ... } lascht -> { ... } }`
     Switch {
         target: Expr,
         branches: Vec<(Expr, Vec<Statement>)>,
@@ -150,13 +144,10 @@ pub enum Statement {
     Break,
     Continue,
 
-    /// `return <expr?>`
     Return(Option<Expr>),
 
-    /// `GimmeThat <module>`
     Import(String),
 
-    /// `forgor ( init , condition , increment ) daloop { ... }`
     For {
         init: Option<Box<Statement>>,
         condition: Option<Expr>,
@@ -164,14 +155,16 @@ pub enum Statement {
         body: Vec<Statement>,
     },
 
-    /// `name[expr] $ expr`
     AssignIndex {
         name: String,
         index: Expr,
         value: Expr,
     },
+    Assign {
+        name: String,
+        value: Expr,
+    },
 
-    /// `varav TYPE name $ expr`
     VarDecl {
         name: String,
         var_type: VarType,
@@ -179,10 +172,9 @@ pub enum Statement {
         lonely: bool,
     },
 
-    /// `fuckAround { ... } findOut ...`
     TryCatch {
         try_block: Vec<Statement>,
-        handlers: Vec<CatchClause>, // supports chained findOut handlers
+        handlers: Vec<CatchClause>,
     },
 }
 

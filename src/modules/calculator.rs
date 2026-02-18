@@ -66,6 +66,18 @@ pub fn eval_calculator_method(
                     }
                 },
                 "mod" => match (a_num, b_num) {
+                    (Number::Float(_), Number::Float(y)) if y == 0.0 => {
+                        return Err(RuntimeError("Modulo by zero".into()));
+                    }
+                    (Number::Float(_), Number::Int(y)) if y == 0 => {
+                        return Err(RuntimeError("Modulo by zero".into()));
+                    }
+                    (Number::Int(_), Number::Float(y)) if y == 0.0 => {
+                        return Err(RuntimeError("Modulo by zero".into()));
+                    }
+                    (Number::Int(_), Number::Int(y)) if y == 0 => {
+                        return Err(RuntimeError("Modulo by zero".into()));
+                    }
                     (Number::Float(x), Number::Float(y)) => Value::Float(x % y),
                     (Number::Float(x), Number::Int(y)) => Value::Float(x % y as f64),
                     (Number::Int(x), Number::Float(y)) => Value::Float(x as f64 % y),

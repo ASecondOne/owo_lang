@@ -1,8 +1,0 @@
-SOURCE.SCRIPT.EXECUTION("YES")[1]
-
-fortnight NULL pub let day MASTER main {
-    SOURCE.REGISTER.LOAD("hehe")
-
-     varav NULL _merge $ call stuff
-
-}

@@ -33,6 +33,12 @@ impl Parser {
         self.advance();
     }
 
+    fn skip_newlines(&mut self) {
+        while matches!(self.current(), Token::NewLine) {
+            self.advance();
+        }
+    }
+
     pub fn parse(&mut self) -> Program {
         let mut functions = Vec::new();
         let mut structs = Vec::new();
@@ -49,7 +55,7 @@ impl Parser {
                     register_decls.push(reg);
                 }
                 Token::Identifier(name) if name == "SOURCE.REGISTER.LOAD" => {
-                    self.advance(); // consume ident
+                    self.advance();
                     self.expect(Token::LeftParen, "Expected '(' after SOURCE.REGISTER.LOAD");
                     let name_expr = self.parse_expression();
                     self.expect(Token::RightParen, "Expected ')' after register name");
@@ -62,10 +68,9 @@ impl Parser {
                     let _ = self.parse_import();
                 }
                 Token::KeywordForgor => {
-                    // allow top-level for loops? treat as dead code and skip
                     let _ = self.parse_for();
                 }
-                _ => self.advance(), // top-level dead code ignored
+                _ => self.advance(),
             }
         }
 
@@ -78,7 +83,7 @@ impl Parser {
     }
 
     fn parse_register_decl(&mut self) -> RegisterDecl {
-        self.advance(); // consume SOURCE.REGISTER.REG
+        self.advance();
         self.expect(Token::LeftParen, "Expected '(' after SOURCE.REGISTER.REG");
         let name_expr = self.parse_expression();
         self.expect(Token::RightParen, "Expected ')' after register name");
@@ -98,7 +103,7 @@ impl Parser {
                     self.advance();
                 }
                 _ => {
-                    self.advance(); // skip unknown tokens inside register block
+                    self.advance();
                 }
             }
         }
@@ -114,8 +119,8 @@ impl Parser {
     }
 
     fn parse_function_with_owner(&mut self, owner: Option<String>) -> FunctionDecl {
-        let _ = owner; // struct owner currently unused
-        self.advance(); // skip 'fortnight'
+        let _ = owner;
+        self.advance();
 
         let return_type = match self.current() {
             Token::TypeInt => {
@@ -231,6 +236,8 @@ impl Parser {
                 Token::KeywordCall | Token::Identifier(_) => {
                     if let Some(assign) = self.try_parse_index_assign() {
                         body.push(assign);
+                    } else if let Some(assign) = self.try_parse_assign() {
+                        body.push(assign);
                     } else {
                         let expr = self.parse_expression();
                         body.push(Statement::ExprStmt(expr));
@@ -245,14 +252,15 @@ impl Parser {
     }
 
     fn parse_for(&mut self) -> Statement {
-        self.advance(); // skip forgor
+        self.advance();
         self.expect(Token::LeftParen, "Expected '(' after forgor");
 
-        // init
         let init = if matches!(self.current(), Token::Comma) {
             None
         } else if matches!(self.current(), Token::VarDef) {
             Some(Box::new(self.parse_var()))
+        } else if let Some(assign) = self.try_parse_assign() {
+            Some(Box::new(assign))
         } else {
             let expr = self.parse_expression();
             Some(Box::new(Statement::ExprStmt(expr)))
@@ -260,7 +268,6 @@ impl Parser {
 
         self.expect(Token::Comma, "Expected ',' after for init");
 
-        // condition
         let condition = if matches!(self.current(), Token::Comma) {
             None
         } else {
@@ -269,11 +276,12 @@ impl Parser {
 
         self.expect(Token::Comma, "Expected ',' after for condition");
 
-        // increment
         let increment = if matches!(self.current(), Token::RightParen) {
             None
         } else if matches!(self.current(), Token::VarDef) {
             Some(Box::new(self.parse_var()))
+        } else if let Some(assign) = self.try_parse_assign() {
+            Some(Box::new(assign))
         } else {
             let expr = self.parse_expression();
             Some(Box::new(Statement::ExprStmt(expr)))
@@ -297,7 +305,7 @@ impl Parser {
     }
 
     fn parse_import(&mut self) -> Statement {
-        self.advance(); // skip GimmeThat
+        self.advance();
         let name = match self.current() {
             Token::Identifier(n) => {
                 let s = n.clone();
@@ -326,19 +334,19 @@ impl Parser {
             return None;
         }
 
-        self.advance(); // [
+        self.advance();
         let idx = self.parse_expression();
         if !matches!(self.current(), Token::RightBracket) {
             self.pos = start_pos;
             return None;
         }
-        self.advance(); // ]
+        self.advance();
 
         if !matches!(self.current(), Token::Assign) {
             self.pos = start_pos;
             return None;
         }
-        self.advance(); // $
+        self.advance();
 
         let value = self.parse_expression();
 
@@ -349,10 +357,30 @@ impl Parser {
         })
     }
 
-    // ---------------- STATEMENTS ----------------
+    fn try_parse_assign(&mut self) -> Option<Statement> {
+        let start_pos = self.pos;
+
+        let name = match self.current() {
+            Token::Identifier(n) => {
+                let id = n.clone();
+                self.advance();
+                id
+            }
+            _ => return None,
+        };
+
+        if !matches!(self.current(), Token::Assign) {
+            self.pos = start_pos;
+            return None;
+        }
+
+        self.advance();
+        let value = self.parse_expression();
+        Some(Statement::Assign { name, value })
+    }
 
     fn parse_print(&mut self) -> Statement {
-        self.advance(); // skip 'print'
+        self.advance();
 
         match self.current() {
             Token::StringLiteral(s) => {
@@ -363,9 +391,7 @@ impl Parser {
             Token::LeftParen => {
                 self.advance();
                 let expr = self.parse_expression();
-                if matches!(self.current(), Token::RightParen) {
-                    self.advance();
-                }
+                self.expect(Token::RightParen, "Expected ')' after print expression");
                 Statement::Print(expr)
             }
             _ => panic!("Expected string literal or '(' after 'print'"),
@@ -373,7 +399,7 @@ impl Parser {
     }
 
     fn parse_if(&mut self) -> Statement {
-        self.advance(); // skip IfThis
+        self.advance();
 
         let condition = self.parse_expression();
 
@@ -384,20 +410,17 @@ impl Parser {
         let body = self.parse_block();
         let mut else_branch: Option<Box<Statement>> = None;
 
-        // skip newlines before checking for nevermind
         while matches!(self.current(), Token::NewLine) {
             self.advance();
         }
 
         if let Token::KeywordNevermind = self.current() {
-            self.advance(); // skip nevermind
+            self.advance();
 
-            // else-if: `nevermind IfThis ... ThenThat { ... }`
             if let Token::KeywordIf = self.current() {
                 let nested_if = self.parse_if();
                 else_branch = Some(Box::new(nested_if));
             } else {
-                // plain else: `nevermind { ... }`
                 self.expect(Token::LeftBrace, "Expected '{' after 'nevermind'");
                 let else_body = self.parse_block();
                 else_branch = Some(Box::new(Statement::Else(else_body)));
@@ -412,7 +435,7 @@ impl Parser {
     }
 
     fn parse_loop(&mut self) -> Statement {
-        self.advance(); // skip 'loop'
+        self.advance();
 
         let condition = self.parse_expression();
 
@@ -429,7 +452,7 @@ impl Parser {
     }
 
     fn parse_forevery(&mut self) -> Statement {
-        self.advance(); // skip ForEvery
+        self.advance();
         self.expect(Token::VarDef, "Expected varav/varvar after ForEvery");
 
         let var_type = match self.current() {
@@ -499,7 +522,7 @@ impl Parser {
     }
 
     fn parse_switch(&mut self) -> Statement {
-        self.advance(); // skip Simelar
+        self.advance();
         let target = self.parse_expression();
         self.expect(Token::LeftBrace, "Expected '{' after Simelar expression");
 
@@ -538,8 +561,7 @@ impl Parser {
     }
 
     fn parse_var(&mut self) -> Statement {
-        // optional lonely
-        self.advance(); // skip "varav"/"varvar"
+        self.advance();
 
         let lonely = if let Token::KeywordLonely = self.current() {
             self.advance();
@@ -559,7 +581,7 @@ impl Parser {
     }
 
     fn parse_struct(&mut self) -> StructDecl {
-        self.advance(); // skip struct
+        self.advance();
         let name = match self.current() {
             Token::Identifier(n) => {
                 let s = n.clone();
@@ -609,7 +631,6 @@ impl Parser {
                     methods.push(func);
                 }
                 _ => {
-                    // skip unknown tokens inside struct
                     self.advance();
                 }
             }
@@ -682,9 +703,8 @@ impl Parser {
         (name, var_type, value)
     }
 
-    // ---- fuckAround / findOut ----
     fn parse_trycatch(&mut self) -> Statement {
-        self.advance(); // skip 'fuckAround'
+        self.advance();
 
         self.expect(Token::LeftBrace, "Expected '{' after 'fuckAround'");
 
@@ -692,13 +712,11 @@ impl Parser {
 
         let mut handlers = Vec::new();
 
-        // at least one `findOut`
         while let Token::KeywordFindOut = self.current() {
-            self.advance(); // skip 'findOut'
+            self.advance();
 
-            // optional: `IfThis <expr> ThenThat`
             let condition = if let Token::KeywordIf = self.current() {
-                self.advance(); // skip IfThis
+                self.advance();
                 let cond_expr = self.parse_expression();
                 self.expect(
                     Token::KeywordThen,
@@ -726,7 +744,7 @@ impl Parser {
     }
 
     fn parse_return(&mut self) -> Statement {
-        self.advance(); // skip return
+        self.advance();
 
         if matches!(self.current(), Token::RightBrace | Token::NewLine) {
             return Statement::Return(None);
@@ -736,24 +754,29 @@ impl Parser {
         Statement::Return(Some(expr))
     }
 
-    // ---------------- EXPRESSIONS ----------------
-
     pub fn parse_expression(&mut self) -> Expr {
+        self.skip_newlines();
         self.parse_comparison()
     }
 
     fn parse_comparison(&mut self) -> Expr {
         let mut expr = self.parse_term();
 
-        while matches!(
-            self.current(),
-            Token::GreaterThan
-                | Token::LessThan
-                | Token::GreaterEqual
-                | Token::LessEqual
-                | Token::EqualEqual
-                | Token::NotEqual
-        ) {
+        loop {
+            self.skip_newlines();
+
+            if !matches!(
+                self.current(),
+                Token::GreaterThan
+                    | Token::LessThan
+                    | Token::GreaterEqual
+                    | Token::LessEqual
+                    | Token::EqualEqual
+                    | Token::NotEqual
+            ) {
+                break;
+            }
+
             let op = match self.current() {
                 Token::GreaterThan => ">",
                 Token::LessThan => "<",
@@ -781,7 +804,13 @@ impl Parser {
     fn parse_term(&mut self) -> Expr {
         let mut expr = self.parse_factor();
 
-        while matches!(self.current(), Token::Plus | Token::Minus) {
+        loop {
+            self.skip_newlines();
+
+            if !matches!(self.current(), Token::Plus | Token::Minus) {
+                break;
+            }
+
             let op = match self.current() {
                 Token::Plus => "+",
                 Token::Minus => "-",
@@ -803,9 +832,15 @@ impl Parser {
     }
 
     fn parse_factor(&mut self) -> Expr {
-        let mut expr = self.parse_primary();
+        let mut expr = self.parse_unary();
 
-        while matches!(self.current(), Token::Star | Token::Slash) {
+        loop {
+            self.skip_newlines();
+
+            if !matches!(self.current(), Token::Star | Token::Slash) {
+                break;
+            }
+
             let op = match self.current() {
                 Token::Star => "*",
                 Token::Slash => "/",
@@ -814,7 +849,7 @@ impl Parser {
             .to_string();
 
             self.advance();
-            let right = self.parse_primary();
+            let right = self.parse_unary();
 
             expr = Expr::BinaryOp {
                 left: Box::new(expr),
@@ -826,12 +861,36 @@ impl Parser {
         expr
     }
 
+    fn parse_unary(&mut self) -> Expr {
+        self.skip_newlines();
+
+        if matches!(self.current(), Token::Minus) {
+            self.advance();
+            let right = self.parse_unary();
+            return Expr::BinaryOp {
+                left: Box::new(Expr::Number(0)),
+                op: "-".to_string(),
+                right: Box::new(right),
+            };
+        } else if matches!(self.current(), Token::Plus) {
+            self.advance();
+            return self.parse_unary();
+        }
+
+        self.parse_primary()
+    }
+
     fn parse_primary(&mut self) -> Expr {
         let mut expr = match self.current() {
             Token::Number(n) => {
                 let v = *n;
                 self.advance();
                 Expr::Number(v)
+            }
+            Token::FloatLiteral(f) => {
+                let v = *f;
+                self.advance();
+                Expr::FloatLiteral(v)
             }
             Token::BoolLiteral(b) => {
                 let v = *b;
@@ -848,6 +907,13 @@ impl Parser {
                     }
                     _ => panic!("Expected function name after 'call'"),
                 };
+                if matches!(self.current(), Token::LeftParen) {
+                    self.advance();
+                    if !matches!(self.current(), Token::RightParen) {
+                        panic!("Functions currently do not take arguments; remove them");
+                    }
+                    self.expect(Token::RightParen, "Expected ')' after function call");
+                }
                 Expr::FunctionCall(fname)
             }
             Token::KeywordMergeConflict => {
@@ -912,10 +978,10 @@ impl Parser {
             }
             Token::Identifier(name) => {
                 let id = name.clone();
-                // special: SOURCE.REGISTER.LOAD("name")
+
                 if id == "SOURCE.REGISTER.LOAD" && matches!(self.peek_next(), Token::LeftParen) {
-                    self.advance(); // consume ident
-                    self.advance(); // consume (
+                    self.advance();
+                    self.advance();
                     let reg_expr = self.parse_expression();
                     self.expect(Token::RightParen, "Expected ')' after register name");
                     return Expr::RegisterLoad(match reg_expr {
@@ -924,7 +990,16 @@ impl Parser {
                     });
                 }
                 self.advance();
-                Expr::Identifier(id)
+                if matches!(self.current(), Token::LeftParen) {
+                    self.advance();
+                    if !matches!(self.current(), Token::RightParen) {
+                        panic!("Functions currently do not take arguments; remove them");
+                    }
+                    self.expect(Token::RightParen, "Expected ')' after function call");
+                    Expr::FunctionCall(id)
+                } else {
+                    Expr::Identifier(id)
+                }
             }
             Token::LeftParen => {
                 self.advance();
@@ -935,8 +1010,9 @@ impl Parser {
             other => panic!("Unexpected token in expression: {:?}", other),
         };
 
-        // handle chained `.swollow(...)`, `.merge(...)`, indexing, and method calls
         loop {
+            self.skip_newlines();
+
             if matches!(self.current(), Token::LeftBracket) {
                 self.advance();
                 let idx = self.parse_expression();
@@ -951,8 +1027,8 @@ impl Parser {
             if matches!(self.current(), Token::Dot)
                 && matches!(self.peek_next(), Token::KeywordSwollow)
             {
-                self.advance(); // dot
-                self.advance(); // swollow
+                self.advance();
+                self.advance();
                 self.expect(Token::LeftParen, "Expected '(' after swollow");
                 let fallback = self.parse_expression();
                 self.expect(Token::RightParen, "Expected ')' after swollow fallback");
@@ -964,8 +1040,8 @@ impl Parser {
             } else if matches!(self.current(), Token::Dot)
                 && matches!(self.peek_next(), Token::KeywordMerge)
             {
-                self.advance(); // dot
-                self.advance(); // merge
+                self.advance();
+                self.advance();
                 self.expect(Token::LeftParen, "Expected '(' after merge");
                 let mode_expr = self.parse_expression();
                 self.expect(Token::RightParen, "Expected ')' after merge mode");
@@ -986,7 +1062,7 @@ impl Parser {
                 }
                 continue;
             } else if matches!(self.current(), Token::Dot) {
-                self.advance(); // dot
+                self.advance();
                 let name = match self.current() {
                     Token::Identifier(n) => {
                         let id = n.clone();
@@ -996,9 +1072,8 @@ impl Parser {
                     _ => panic!("Expected name after '.'"),
                 };
 
-                // property vs method
                 if matches!(self.current(), Token::LeftParen) {
-                    self.advance(); // (
+                    self.advance();
                     let mut args = Vec::new();
                     if !matches!(self.current(), Token::RightParen) {
                         loop {

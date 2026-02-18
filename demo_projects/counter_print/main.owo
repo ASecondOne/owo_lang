@@ -1,0 +1,11 @@
+SOURCE.SCRIPT.EXECUTION("NO")[41]
+
+fortnight NULL pub let day MASTER main {
+    varav NUMNUM i $ 0
+    loop i < 5 daloop {
+        soutn("count")
+        soutn(i)
+        i $ i + 1
+    }
+    soutn("done")
+}

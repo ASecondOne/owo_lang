@@ -2,7 +2,7 @@ use crate::ast::{
     CatchClause, ExecType, Expr, FunctionDecl, Program, ReturnType, Statement, VarType, Visibility,
 };
 use crate::modules::{calculator, netstuff, oioioi};
-use std::{collections::HashMap, env, path::PathBuf, time::Duration};
+use std::{collections::HashMap, env, path::PathBuf, sync::mpsc, time::Duration};
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -10,6 +10,7 @@ pub enum Value {
     Float(f64),
     Byte(u8),
     Str(String),
+    SourceKey(String),
     Bool(bool),
     Path(String),
     SimChain(bool),
@@ -28,6 +29,7 @@ pub enum Value {
         elements: Vec<Value>,
         elem_type: Option<VarType>,
     },
+    AwaitPending,
     Struct {
         name: String,
         fields: HashMap<String, Value>,
@@ -44,6 +46,7 @@ impl PartialEq for Value {
             (Value::Float(a), Value::Float(b)) => a == b,
             (Value::Byte(a), Value::Byte(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::SourceKey(a), Value::SourceKey(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::SimChain(a), Value::SimChain(b)) => a == b,
             (
@@ -82,6 +85,7 @@ impl PartialEq for Value {
                     elem_type: tb,
                 },
             ) => ta == tb && ea == eb,
+            (Value::AwaitPending, Value::AwaitPending) => true,
             (
                 Value::Struct {
                     name: na,
@@ -107,12 +111,14 @@ impl Value {
             Value::Float(_) => "FLOWTING",
             Value::Byte(_) => "SMOL",
             Value::Str(_) => "LOTSOFCHARS",
+            Value::SourceKey(_) => "SOURCEKEY",
             Value::Bool(_) => "BOOL",
             Value::Path(_) => "PATH",
             Value::SimChain(_) => "SIMCHAIN",
             Value::Connection { .. } => "Connection",
             Value::Array { .. } => "ARRAY",
             Value::Bubble { .. } => "BUBBLE",
+            Value::AwaitPending => "AWAITPENDING",
             Value::Struct { .. } => "STRUCT",
             Value::Null => "NULL",
         }
@@ -126,6 +132,7 @@ impl std::fmt::Display for Value {
             Value::Float(v) => write!(f, "{v}"),
             Value::Byte(v) => write!(f, "{v}"),
             Value::Str(v) => write!(f, "{v}"),
+            Value::SourceKey(v) => write!(f, "{v}"),
             Value::Bool(v) => write!(f, "{v}"),
             Value::Path(p) => write!(f, "{p}"),
             Value::SimChain(b) => write!(f, "simchain({})", b),
@@ -142,6 +149,7 @@ impl std::fmt::Display for Value {
             ),
             Value::Array { elements, .. } => write!(f, "[len={}]", elements.len()),
             Value::Bubble { elements, .. } => write!(f, "(bubble size={})", elements.len()),
+            Value::AwaitPending => write!(f, "awaitPending"),
             Value::Struct { fields, .. } => write!(f, "{{len={}}}", fields.len()),
             Value::Null => write!(f, "0"),
         }
@@ -201,7 +209,6 @@ impl Interpreter {
             .map(|f| (f.name.clone(), f.clone()))
             .collect();
 
-        // build struct templates and global instances
         for s in program.structs {
             let mut fields = HashMap::new();
             let mut privates = std::collections::HashSet::new();
@@ -250,13 +257,11 @@ impl Interpreter {
             ));
         }
 
-        // Run master first
         for f in program.functions.iter().filter(|f| f.master) {
             let swallow = matches!(f.exec_type, ExecType::Midnight);
             self.execute_function(f, swallow)?;
         }
 
-        // Then day (excluding master)
         for f in program
             .functions
             .iter()
@@ -266,7 +271,6 @@ impl Interpreter {
             self.execute_function(f, swallow)?;
         }
 
-        // Then midday (excluding master)
         for f in program
             .functions
             .iter()
@@ -365,7 +369,6 @@ impl Interpreter {
             .cloned()
             .ok_or_else(|| RuntimeError(format!("Unknown function `{}`", name)))?;
 
-        // midnight functions swallow errors even when called
         let swallow = swallow_errors || matches!(func.exec_type, ExecType::Midnight);
         self.execute_function(&func, swallow)
     }
@@ -424,16 +427,48 @@ impl Interpreter {
         self.globals.insert(name.to_string(), value);
     }
 
+    fn set_existing_var(&mut self, name: &str, value: Value) -> RuntimeResult<()> {
+        for scope in self.locals.iter_mut().rev() {
+            if scope.contains_key(name) {
+                scope.insert(name.to_string(), value);
+                return Ok(());
+            }
+        }
+        if self.globals.contains_key(name) {
+            self.globals.insert(name.to_string(), value);
+            return Ok(());
+        }
+        Err(RuntimeError(format!(
+            "Cannot assign to unknown variable `{}`",
+            name
+        )))
+    }
+
+    fn commit_state_from(&mut self, other: Interpreter) {
+        self.globals = other.globals;
+        self.locals = other.locals;
+        self.functions = other.functions;
+        self.registry = other.registry;
+        self.modules_global = other.modules_global;
+        self.modules_local = other.modules_local;
+        self.master_stack = other.master_stack;
+        self.structs = other.structs;
+        self.struct_templates = other.struct_templates;
+        self.current_struct = other.current_struct;
+    }
+
     fn vartype_of(value: &Value) -> VarType {
         match value {
             Value::Int(_) => VarType::Int,
             Value::Float(_) => VarType::Float,
             Value::Byte(_) => VarType::Byte,
             Value::Str(_) => VarType::String,
+            Value::SourceKey(_) => VarType::String,
             Value::Bool(_) => VarType::Bool,
             Value::Path(_) => VarType::Custom("PATH".into()),
             Value::Array { .. } => VarType::Custom("ARARARY".into()),
             Value::Bubble { .. } => VarType::Bubble,
+            Value::AwaitPending => VarType::Custom("AWAITPENDING".into()),
             Value::Struct { name, .. } => VarType::Custom(name.clone()),
             Value::SimChain(_) => VarType::Custom("SIMCHAIN".into()),
             Value::Connection { .. } => VarType::Custom("Connection".into()),
@@ -482,12 +517,17 @@ impl Interpreter {
                     if let Some(scope) = self.locals.last_mut() {
                         scope.insert(name, stored);
                     } else {
-                        // no local scope, fall back to global
                         self.globals.insert(name, stored);
                     }
                 } else {
                     self.globals.insert(name, stored);
                 }
+                Ok(None)
+            }
+
+            Statement::Assign { name, value } => {
+                let v = self.eval(value)?;
+                self.set_existing_var(&name, v)?;
                 Ok(None)
             }
 
@@ -589,17 +629,14 @@ impl Interpreter {
 
                 match try_result {
                     Ok(Some(sig)) => {
-                        self.globals = tmp.globals;
-                        self.locals = tmp.locals;
+                        self.commit_state_from(tmp);
                         Ok(Some(sig))
                     }
                     Ok(None) => {
-                        self.globals = tmp.globals;
-                        self.locals = tmp.locals;
+                        self.commit_state_from(tmp);
                         Ok(None)
                     }
                     Err(orig_err) => {
-                        // error happened → pick the FIRST handler whose condition matches
                         for CatchClause { condition, body } in handlers {
                             let cond_ok = match condition {
                                 None => true,
@@ -1007,6 +1044,8 @@ impl Interpreter {
         match expr {
             Expr::Number(n) => Ok(Value::Int(n)),
 
+            Expr::FloatLiteral(f) => Ok(Value::Float(f)),
+
             Expr::StringLiteral(s) => Ok(Value::Str(s)),
 
             Expr::BoolLiteral(b) => Ok(Value::Bool(b)),
@@ -1173,6 +1212,21 @@ impl Interpreter {
             }),
 
             Expr::Index { target, index } => {
+                if let Expr::Identifier(ref n) = *target {
+                    if n == "SOURCE" {
+                        let key_val = self.eval(*index)?;
+                        let key = match key_val {
+                            Value::Str(s) => s,
+                            other => {
+                                return Err(RuntimeError(format!(
+                                    "SOURCE[...] expects LOTSOFCHARS key, got {}",
+                                    other.type_name()
+                                )));
+                            }
+                        };
+                        return Ok(Value::SourceKey(key));
+                    }
+                }
                 let target_val = self.eval(*target)?;
                 let idx_val = self.eval(*index)?;
                 let idx_num = Self::to_number(&idx_val)?;
@@ -1228,7 +1282,6 @@ impl Interpreter {
             Expr::MethodCall { target, name, args } => {
                 let name_lc = name.to_lowercase();
 
-                // module methods
                 if let Expr::Identifier(ref n) = *target {
                     let n_lc = n.to_lowercase();
                     if n_lc == "calculator" {
@@ -1273,6 +1326,11 @@ impl Interpreter {
                 } = &target_val
                 {
                     if let Some((func, is_pub)) = methods.get(&name_lc) {
+                        if !args.is_empty() {
+                            return Err(RuntimeError(
+                                "Struct methods currently do not take arguments".into(),
+                            ));
+                        }
                         if !*is_pub
                             && self
                                 .current_struct
@@ -1407,6 +1465,88 @@ impl Interpreter {
                 }
 
                 match name_lc.as_str() {
+                    "await?" => match target_val {
+                        Value::SourceKey(_) | Value::Str(_) => {
+                            if args.len() != 1 {
+                                return Err(RuntimeError(
+                                    "await?() needs 1 LOTSOFCHARS argument".into(),
+                                ));
+                            }
+                            let mode_val = self.eval(args[0].clone())?;
+                            let mode = match mode_val {
+                                Value::Str(s) => s,
+                                other => {
+                                    return Err(RuntimeError(format!(
+                                        "await?() expects LOTSOFCHARS, got {}",
+                                        other.type_name()
+                                    )));
+                                }
+                            };
+                            if mode.eq_ignore_ascii_case("yes") {
+                                use std::io::{self, Write};
+                                print!("input> ");
+                                let _ = io::stdout().flush();
+                                let mut buf = String::new();
+                                io::stdin()
+                                    .read_line(&mut buf)
+                                    .map_err(|e| RuntimeError(format!("await?() failed: {}", e)))?;
+                                return Ok(Value::Str(
+                                    buf.trim_end_matches(&['\r', '\n'][..]).to_string(),
+                                ));
+                            } else {
+                                return Ok(Value::AwaitPending);
+                            }
+                        }
+                        other => Err(RuntimeError(format!(
+                            "await?() expects SOURCE[...] or LOTSOFCHARS, got {}",
+                            other.type_name()
+                        ))),
+                    },
+                    "timeout" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError("TimeOut() needs exactly 1 argument".into()));
+                        }
+                        let secs_val = self.eval(args[0].clone())?;
+                        let secs_num = Self::to_number(&secs_val)?;
+                        let secs = match secs_num {
+                            Number::Int(i) if i >= 0 => i as u64,
+                            Number::Float(f) if f >= 0.0 => f as u64,
+                            _ => {
+                                return Err(RuntimeError(
+                                    "TimeOut() expects non-negative number of seconds".into(),
+                                ));
+                            }
+                        };
+
+                        if let Value::AwaitPending = target_val {
+                            use std::io::{self, Write};
+                            let (tx, rx) = mpsc::channel();
+                            std::thread::spawn(move || {
+                                let mut buf = String::new();
+                                print!("input> ");
+                                let _ = io::stdout().flush();
+                                let res = io::stdin().read_line(&mut buf).ok();
+                                let _ = tx.send(res.map(|_| buf));
+                            });
+                            match rx.recv_timeout(Duration::from_secs(secs)) {
+                                Ok(Some(buf)) => Ok(Value::Str(
+                                    buf.trim_end_matches(&['\r', '\n'][..]).to_string(),
+                                )),
+                                Ok(None) => {
+                                    Err(RuntimeError("await?() failed reading input".into()))
+                                }
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    Err(RuntimeError(format!("await?() timed out after {}s", secs)))
+                                }
+                                Err(e) => Err(RuntimeError(format!(
+                                    "await?() error waiting for input: {}",
+                                    e
+                                ))),
+                            }
+                        } else {
+                            Err(RuntimeError("TimeOut() must follow await?(\"No\")".into()))
+                        }
+                    }
                     "leg" => match target_val {
                         Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
                         Value::Array { elements, .. } => Ok(Value::Int(elements.len() as i64)),
@@ -1498,6 +1638,74 @@ impl Interpreter {
                         ))),
                     },
 
+                    "parmesan" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError("parmesan() needs 1 type name".into()));
+                        }
+                        let type_val = self.eval(args[0].clone())?;
+                        let type_str = match type_val {
+                            Value::Str(s) => s.to_uppercase(),
+                            other => {
+                                return Err(RuntimeError(format!(
+                                    "parmesan() expects LOTSOFCHARS type name, got {}",
+                                    other.type_name()
+                                )));
+                            }
+                        };
+                        let s = match target_val {
+                            Value::Str(st) => st,
+                            other => {
+                                return Err(RuntimeError(format!(
+                                    "parmesan() target must be LOTSOFCHARS, got {}",
+                                    other.type_name()
+                                )));
+                            }
+                        };
+                        match type_str.as_str() {
+                            "NUMNUM" => s.parse::<i64>().map(Value::Int).map_err(|_| {
+                                RuntimeError("parmesan() failed to parse NUMNUM".into())
+                            }),
+                            "FLOWTING" => s.parse::<f64>().map(Value::Float).map_err(|_| {
+                                RuntimeError("parmesan() failed to parse FLOWTING".into())
+                            }),
+                            "SMOL" => s.parse::<u8>().map(Value::Byte).map_err(|_| {
+                                RuntimeError("parmesan() failed to parse SMOL (0-255)".into())
+                            }),
+                            "BOOL" => {
+                                let v = s.to_lowercase();
+                                match v.as_str() {
+                                    "true" => Ok(Value::Bool(true)),
+                                    "false" => Ok(Value::Bool(false)),
+                                    _ => Err(RuntimeError(
+                                        "parmesan() failed to parse BOOL (true/false)".into(),
+                                    )),
+                                }
+                            }
+                            "LOTSOFCHARS" => Ok(Value::Str(s)),
+                            _ => Err(RuntimeError(format!(
+                                "parmesan() unknown type {}",
+                                type_str
+                            ))),
+                        }
+                    }
+
+                    "tocharararararr" => match target_val {
+                        Value::Str(s) => {
+                            let mut elements = HashMap::new();
+                            for (i, ch) in s.chars().enumerate() {
+                                elements.insert(i as i64, Value::Str(ch.to_string()));
+                            }
+                            Ok(Value::Array {
+                                elements,
+                                elem_type: Some(VarType::String),
+                            })
+                        }
+                        other => Err(RuntimeError(format!(
+                            "ToCharARARARARR() expects LOTSOFCHARS, got {}",
+                            other.type_name()
+                        ))),
+                    },
+
                     "wegoingup" => match target_val {
                         Value::Str(s) => Ok(Value::Str(s.to_uppercase())),
                         other => Err(RuntimeError(format!(
@@ -1571,77 +1779,76 @@ impl Interpreter {
                         ))),
                     },
 
-                    "push" => {
-                        if args.len() != 2 {
-                            return Err(RuntimeError("push() needs 2 arguments".into()));
-                        }
-                        match target_val {
-                            Value::Array {
-                                mut elements,
+                    "push" => match target_val {
+                        Value::Array {
+                            mut elements,
+                            elem_type,
+                        } => {
+                            if args.len() != 2 {
+                                return Err(RuntimeError("push() needs key and value".into()));
+                            }
+                            let key_val = self.eval(args[0].clone())?;
+                            let key_num = Self::to_number(&key_val)?;
+                            let key_i64 = match key_num {
+                                Number::Int(i) => i,
+                                Number::Float(f) => f as i64,
+                            };
+                            let val_to_store = self.eval(args[1].clone())?;
+                            let enforced = match elem_type {
+                                Some(ref t) => {
+                                    Self::coerce_to_declared("array[]", val_to_store, t.clone())?
+                                }
+                                None => val_to_store,
+                            };
+                            elements.insert(key_i64, enforced.clone());
+                            let new_arr = Value::Array {
+                                elements,
                                 elem_type,
-                            } => {
-                                let key_val = self.eval(args[0].clone())?;
-                                let key_num = Self::to_number(&key_val)?;
-                                let key_i64 = match key_num {
-                                    Number::Int(i) => i,
-                                    Number::Float(f) => f as i64,
-                                };
-                                let val_to_store = self.eval(args[1].clone())?;
+                            };
+                            if let Some(name) = target_ident {
+                                self.set_var(&name, new_arr.clone());
+                            }
+                            Ok(enforced)
+                        }
+                        Value::Bubble {
+                            mut elements,
+                            mut elem_type,
+                        } => {
+                            if args.is_empty() {
+                                return Err(RuntimeError(
+                                    "push() on BUBBLE needs at least one value".into(),
+                                ));
+                            }
+                            let mut last = Value::Null;
+                            for arg in args {
+                                let val = self.eval(arg)?;
                                 let enforced = match elem_type {
-                                    Some(ref t) => Self::coerce_to_declared(
-                                        "array[]",
-                                        val_to_store,
-                                        t.clone(),
-                                    )?,
-                                    None => val_to_store,
+                                    Some(ref t) => {
+                                        Self::coerce_to_declared("bubble[]", val, t.clone())?
+                                    }
+                                    None => {
+                                        let vt = Self::vartype_of(&val);
+                                        elem_type = Some(vt);
+                                        val
+                                    }
                                 };
-                                elements.insert(key_i64, enforced.clone());
-                                let new_arr = Value::Array {
-                                    elements,
-                                    elem_type,
-                                };
-                                if let Some(name) = target_ident {
-                                    self.set_var(&name, new_arr.clone());
-                                }
-                                Ok(enforced)
+                                last = enforced.clone();
+                                elements.push(enforced);
                             }
-                            Value::Bubble {
-                                mut elements,
+                            let new_bubble = Value::Bubble {
+                                elements,
                                 elem_type,
-                            } => {
-                                let first = self.eval(args[0].clone())?;
-                                let second = self.eval(args[1].clone())?;
-                                let enforced1 = match elem_type {
-                                    Some(ref t) => {
-                                        Self::coerce_to_declared("bubble[]", first, t.clone())?
-                                    }
-                                    None => first,
-                                };
-                                elements.push(enforced1.clone());
-                                let enforced2 = match elem_type {
-                                    Some(ref t) => {
-                                        Self::coerce_to_declared("bubble[]", second, t.clone())?
-                                    }
-                                    None => second,
-                                };
-                                elements.push(enforced2.clone());
-                                let elem_type =
-                                    elem_type.or_else(|| Some(Self::vartype_of(&enforced1)));
-                                let new_bubble = Value::Bubble {
-                                    elements,
-                                    elem_type,
-                                };
-                                if let Some(name) = target_ident {
-                                    self.set_var(&name, new_bubble.clone());
-                                }
-                                Ok(enforced2)
+                            };
+                            if let Some(name) = target_ident {
+                                self.set_var(&name, new_bubble.clone());
                             }
-                            other => Err(RuntimeError(format!(
-                                "push() expects ARRAY or BUBBLE, got {}",
-                                other.type_name()
-                            ))),
+                            Ok(last)
                         }
-                    }
+                        other => Err(RuntimeError(format!(
+                            "push() expects ARRAY or BUBBLE, got {}",
+                            other.type_name()
+                        ))),
+                    },
 
                     "spitout" => {
                         if args.len() != 1 {
@@ -1718,47 +1925,115 @@ impl Interpreter {
 
                     "smoosh" => {
                         if args.len() != 1 {
-                            return Err(RuntimeError("smoosh() needs 1 ARRAY to merge".into()));
+                            return Err(RuntimeError("smoosh() needs 1 argument".into()));
                         }
                         let other = self.eval(args[0].clone())?;
-                        let (mut base_elems, elem_type) = match target_val {
+
+                        match target_val {
                             Value::Array {
-                                elements,
+                                mut elements,
                                 elem_type,
-                            } => (elements, elem_type),
-                            other => {
-                                return Err(RuntimeError(format!(
-                                    "smoosh() expects ARRAY, got {}",
-                                    other.type_name()
-                                )));
+                            } => {
+                                let other_elems = match other {
+                                    Value::Array { elements, .. } => elements,
+                                    other => {
+                                        return Err(RuntimeError(format!(
+                                            "smoosh() arg must be ARRAY for ARRAY target, got {}",
+                                            other.type_name()
+                                        )));
+                                    }
+                                };
+                                let mut next_idx = elements.keys().copied().max().unwrap_or(-1) + 1;
+                                for (_, v) in other_elems {
+                                    let enforced = match &elem_type {
+                                        Some(t) => {
+                                            Self::coerce_to_declared("array[]", v, t.clone())?
+                                        }
+                                        None => v,
+                                    };
+                                    elements.insert(next_idx, enforced);
+                                    next_idx += 1;
+                                }
+                                let merged = Value::Array {
+                                    elements,
+                                    elem_type,
+                                };
+                                if let Some(name) = target_ident {
+                                    self.set_var(&name, merged.clone());
+                                }
+                                Ok(merged)
                             }
-                        };
-                        let (other_elems, _) = match other {
-                            Value::Array { elements, .. } => (elements, ()),
-                            other => {
-                                return Err(RuntimeError(format!(
-                                    "smoosh() arg must be ARRAY, got {}",
-                                    other.type_name()
-                                )));
+                            Value::Bubble {
+                                mut elements,
+                                mut elem_type,
+                            } => {
+                                match other {
+                                    Value::Bubble {
+                                        elements: other_elems,
+                                        ..
+                                    } => {
+                                        for v in other_elems {
+                                            let enforced = match elem_type {
+                                                Some(ref t) => Self::coerce_to_declared(
+                                                    "bubble[]",
+                                                    v,
+                                                    t.clone(),
+                                                )?,
+                                                None => {
+                                                    let vt = Self::vartype_of(&v);
+                                                    elem_type = Some(vt);
+                                                    v
+                                                }
+                                            };
+                                            elements.push(enforced);
+                                        }
+                                    }
+                                    Value::Array {
+                                        elements: other_elems,
+                                        ..
+                                    } => {
+                                        let mut keys: Vec<_> =
+                                            other_elems.keys().copied().collect();
+                                        keys.sort_unstable();
+                                        for k in keys {
+                                            let v =
+                                                other_elems.get(&k).cloned().unwrap_or(Value::Null);
+                                            let enforced = match elem_type {
+                                                Some(ref t) => Self::coerce_to_declared(
+                                                    "bubble[]",
+                                                    v,
+                                                    t.clone(),
+                                                )?,
+                                                None => {
+                                                    let vt = Self::vartype_of(&v);
+                                                    elem_type = Some(vt);
+                                                    v
+                                                }
+                                            };
+                                            elements.push(enforced);
+                                        }
+                                    }
+                                    other => {
+                                        return Err(RuntimeError(format!(
+                                            "smoosh() expects ARRAY or BUBBLE to merge into BUBBLE, got {}",
+                                            other.type_name()
+                                        )));
+                                    }
+                                }
+                                let merged = Value::Bubble {
+                                    elements,
+                                    elem_type,
+                                };
+                                if let Some(name) = target_ident {
+                                    self.set_var(&name, merged.clone());
+                                }
+                                Ok(merged)
                             }
-                        };
-                        let mut next_idx = base_elems.keys().copied().max().unwrap_or(-1) + 1;
-                        for (_, v) in other_elems {
-                            let enforced = match &elem_type {
-                                Some(t) => Self::coerce_to_declared("array[]", v, t.clone())?,
-                                None => v,
-                            };
-                            base_elems.insert(next_idx, enforced);
-                            next_idx += 1;
+                            other => Err(RuntimeError(format!(
+                                "smoosh() expects ARRAY or BUBBLE, got {}",
+                                other.type_name()
+                            ))),
                         }
-                        let merged = Value::Array {
-                            elements: base_elems,
-                            elem_type,
-                        };
-                        if let Some(name) = target_ident {
-                            self.set_var(&name, merged.clone());
-                        }
-                        Ok(merged)
                     }
 
                     "pop" => match target_val {
@@ -1898,7 +2173,7 @@ impl Interpreter {
                                     }
                                     None => new_val,
                                 };
-                                elements.push(enforced);
+                                elements.insert(idx, enforced);
                                 let new_elem_type = elem_type.clone().or_else(|| {
                                     Some(Self::vartype_of(elements.first().unwrap_or(&Value::Null)))
                                 });
@@ -2160,14 +2435,12 @@ impl Interpreter {
     fn apply_binary_op(&self, left: Value, op: &str, right: Value) -> RuntimeResult<Value> {
         use Value::*;
 
-        // String concatenation
         if op == "+" {
             if let (Str(a), Str(b)) = (&left, &right) {
                 return Ok(Str(format!("{a}{b}")));
             }
         }
 
-        // Direct equality/inequality for non-numerics
         if op == "==" || op == "!=" {
             if let (Bool(a), Bool(b)) = (&left, &right) {
                 return Ok(Bool(if op == "==" { a == b } else { a != b }));
@@ -2269,7 +2542,7 @@ impl Interpreter {
             (Number::Float(a), Number::Float(b)) => Ok(Value::Float(a / b)),
             (Number::Float(a), Number::Int(b)) => Ok(Value::Float(a / b as f64)),
             (Number::Int(a), Number::Float(b)) => Ok(Value::Float(a as f64 / b)),
-            (Number::Int(a), Number::Int(b)) => Ok(Value::Int(a / b)),
+            (Number::Int(a), Number::Int(b)) => Ok(Value::Float(a as f64 / b as f64)),
         }
     }
 
@@ -2334,44 +2607,40 @@ impl Interpreter {
                     out.push(a);
                     continue;
                 }
-                _ => {
-                    match mode_norm.as_str() {
-                        "left" => {
-                            if let Some(a) = lc {
-                                out.push(a);
-                            }
-                        }
-                        "right" => {
-                            if let Some(b) = rc {
-                                out.push(b);
-                            }
-                        }
-                        "both" => {
-                            if let Some(a) = lc {
-                                out.push(a);
-                            }
-                            if let Some(b) = rc {
-                                out.push(b);
-                            }
-                        }
-                        "upper" => {
-                            let ch = lc.or(rc).unwrap_or(' ');
-                            out.push(ch.to_ascii_uppercase());
-                        }
-                        "lower" => {
-                            let ch = lc.or(rc).unwrap_or(' ');
-                            out.push(ch.to_ascii_lowercase());
-                        }
-                        "blank" => {
-                            // drop conflicting chars
-                        }
-                        "xmerge" => out.push('X'),
-                        "hash" => out.push('#'),
-                        other => {
-                            return Err(RuntimeError(format!("Unknown merge() mode `{}`", other)));
+                _ => match mode_norm.as_str() {
+                    "left" => {
+                        if let Some(a) = lc {
+                            out.push(a);
                         }
                     }
-                }
+                    "right" => {
+                        if let Some(b) = rc {
+                            out.push(b);
+                        }
+                    }
+                    "both" => {
+                        if let Some(a) = lc {
+                            out.push(a);
+                        }
+                        if let Some(b) = rc {
+                            out.push(b);
+                        }
+                    }
+                    "upper" => {
+                        let ch = lc.or(rc).unwrap_or(' ');
+                        out.push(ch.to_ascii_uppercase());
+                    }
+                    "lower" => {
+                        let ch = lc.or(rc).unwrap_or(' ');
+                        out.push(ch.to_ascii_lowercase());
+                    }
+                    "blank" => {}
+                    "xmerge" => out.push('X'),
+                    "hash" => out.push('#'),
+                    other => {
+                        return Err(RuntimeError(format!("Unknown merge() mode `{}`", other)));
+                    }
+                },
             }
         }
 
@@ -2389,6 +2658,7 @@ pub(crate) enum Number {
 mod tests {
     use super::*;
     use crate::ast::{Expr, VarType};
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn arithmetic_with_mixed_numeric_types() {
@@ -2431,5 +2701,190 @@ mod tests {
 
         let result = interp.eval(expr).unwrap();
         assert_eq!(result, Value::Bool(true));
+    }
+
+    #[test]
+    fn division_with_ints_returns_float() {
+        let mut interp = Interpreter::new();
+        let expr = Expr::BinaryOp {
+            left: Box::new(Expr::Number(1)),
+            op: "/".to_string(),
+            right: Box::new(Expr::Number(2)),
+        };
+
+        let result = interp.eval(expr).unwrap();
+        assert_eq!(result, Value::Float(0.5));
+    }
+
+    #[test]
+    fn float_literal_eval() {
+        let mut interp = Interpreter::new();
+        let expr = Expr::FloatLiteral(1.25);
+        let result = interp.eval(expr).unwrap();
+        assert_eq!(result, Value::Float(1.25));
+    }
+
+    #[test]
+    fn bubble_push_variadic_and_pull_replace() {
+        let mut interp = Interpreter::new();
+        interp.globals.insert(
+            "bub".into(),
+            Value::Bubble {
+                elements: Vec::new(),
+                elem_type: None,
+            },
+        );
+
+        let push_expr = Expr::MethodCall {
+            target: Box::new(Expr::Identifier("bub".into())),
+            name: "push".into(),
+            args: vec![Expr::Number(1), Expr::Number(2), Expr::Number(3)],
+        };
+        let _ = interp.eval(push_expr).unwrap();
+
+        if let Value::Bubble { elements, .. } = interp.globals.get("bub").unwrap() {
+            assert_eq!(elements.len(), 3);
+            assert_eq!(elements[0], Value::Int(1));
+            assert_eq!(elements[2], Value::Int(3));
+        } else {
+            panic!("bub not bubble");
+        }
+
+        let pull_expr = Expr::MethodCall {
+            target: Box::new(Expr::Identifier("bub".into())),
+            name: "pull".into(),
+            args: vec![Expr::Number(1), Expr::Number(99)],
+        };
+        let old = interp.eval(pull_expr).unwrap();
+        assert_eq!(old, Value::Int(2));
+        if let Value::Bubble { elements, .. } = interp.globals.get("bub").unwrap() {
+            assert_eq!(elements.len(), 3);
+            assert_eq!(elements[1], Value::Int(99));
+        }
+    }
+
+    #[test]
+    fn bubble_smoosh_array() {
+        let mut interp = Interpreter::new();
+        interp.globals.insert(
+            "bub".into(),
+            Value::Bubble {
+                elements: vec![Value::Int(1), Value::Int(2)],
+                elem_type: Some(VarType::Int),
+            },
+        );
+        let mut arr_elems = HashMap::new();
+        arr_elems.insert(0, Value::Int(3));
+        arr_elems.insert(1, Value::Int(4));
+        interp.globals.insert(
+            "arr".into(),
+            Value::Array {
+                elements: arr_elems,
+                elem_type: Some(VarType::Int),
+            },
+        );
+
+        let smoosh_expr = Expr::MethodCall {
+            target: Box::new(Expr::Identifier("bub".into())),
+            name: "smoosh".into(),
+            args: vec![Expr::Identifier("arr".into())],
+        };
+        let _ = interp.eval(smoosh_expr).unwrap();
+
+        if let Value::Bubble { elements, .. } = interp.globals.get("bub").unwrap() {
+            assert_eq!(elements.len(), 4);
+            assert_eq!(elements[0], Value::Int(1));
+            assert_eq!(elements[3], Value::Int(4));
+        }
+    }
+
+    #[test]
+    fn assignment_updates_existing_variable() {
+        let mut interp = Interpreter::new();
+        let _ = interp.execute(Statement::VarDecl {
+            name: "x".to_string(),
+            var_type: VarType::Int,
+            value: Expr::Number(1),
+            lonely: false,
+        });
+
+        let _ = interp.execute(Statement::Assign {
+            name: "x".to_string(),
+            value: Expr::BinaryOp {
+                left: Box::new(Expr::Identifier("x".into())),
+                op: "+".to_string(),
+                right: Box::new(Expr::Number(1)),
+            },
+        });
+
+        assert_eq!(interp.globals.get("x"), Some(&Value::Int(2)));
+    }
+
+    #[test]
+    fn assignment_to_unknown_variable_errors() {
+        let mut interp = Interpreter::new();
+        let err = interp
+            .execute(Statement::Assign {
+                name: "x".to_string(),
+                value: Expr::Number(1),
+            })
+            .unwrap_err();
+        assert!(err.0.contains("unknown variable"));
+    }
+
+    #[test]
+    fn trycatch_commits_module_state_after_success() {
+        let mut interp = Interpreter::new();
+        interp.modules_local.push(HashSet::new());
+
+        let stmt = Statement::TryCatch {
+            try_block: vec![Statement::Import("calculator".to_string())],
+            handlers: vec![CatchClause {
+                condition: None,
+                body: vec![],
+            }],
+        };
+
+        let _ = interp.execute(stmt).unwrap();
+        assert!(interp.modules_local[0].contains("calculator"));
+    }
+
+    #[test]
+    fn struct_methods_reject_arguments() {
+        let mut methods = HashMap::new();
+        methods.insert(
+            "ping".to_string(),
+            (
+                FunctionDecl {
+                    name: "ping".to_string(),
+                    return_type: ReturnType::Null,
+                    visibility: Visibility::Pub,
+                    exec_type: ExecType::Night,
+                    master: false,
+                    body: vec![Statement::Return(None)],
+                },
+                true,
+            ),
+        );
+
+        let mut interp = Interpreter::new();
+        interp.globals.insert(
+            "s".to_string(),
+            Value::Struct {
+                name: "S".to_string(),
+                fields: HashMap::new(),
+                privates: HashSet::new(),
+                methods,
+            },
+        );
+
+        let err = interp
+            .eval(Expr::MethodCall {
+                target: Box::new(Expr::Identifier("s".into())),
+                name: "ping".into(),
+                args: vec![Expr::Number(123)],
+            })
+            .unwrap_err();
+        assert!(err.0.contains("do not take arguments"));
     }
 }

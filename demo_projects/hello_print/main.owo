@@ -1,0 +1,8 @@
+SOURCE.SCRIPT.EXECUTION("NO")[40]
+
+fortnight NULL pub let day MASTER main {
+    soutn("hello from hello_print")
+    varav LOTSOFCHARS name $ "friend"
+    soutn("welcome")
+    soutn(name)
+}

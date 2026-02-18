@@ -1,0 +1,14 @@
+SOURCE.SCRIPT.EXECUTION("NO")[42]
+
+fortnight NULL pub let day MASTER main {
+    GimmeThat OIOIOI
+
+    varav PATH out $ ASS[PATH]("owo/demo_log.txt").wDir().ensureItExists()
+    OIOIOI.BookWriter(out, "owo demo log")
+    OIOIOI.BookWriter(out, "second line", 1)
+
+    varav LOTSOFCHARS first $ OIOIOI.BookWorm(out.ensure(), "\n").GatherStuff(0)
+    varav LOTSOFCHARS second $ OIOIOI.BookWorm(out.ensure(), "\n").GatherStuff(1)
+    soutn(first)
+    soutn(second)
+}
